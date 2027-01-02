@@ -400,7 +400,11 @@ describe("the rule: no spread, one cap with the report, and the omitted count is
     );
     const high = named(await run(pages), "leaked-secrets-high")!;
     expect(high.items).toHaveLength(1000);
-    expect(high.details).toEqual({ additional: 2400 - 1000 });
+    // The items left out sit on pages the listed ones do not name, so the real page count is given too (#2553).
+    expect(high.details).toEqual({
+      additional: 2400 - 1000,
+      pagesTruncated: 3,
+    });
     expect(high.message).toContain("2400 high-confidence");
   });
 

@@ -6476,6 +6476,11 @@ interface ValueOrigins {
   /** More pages than {@link ORIGIN_PAGES_CAP} carried the value: `pages` is the first ones. */
   pagesTruncated: boolean;
   /**
+   * Where every page of the value can be read back to count them (#2553): a page URL, or the list of pages that load
+   * the body. At most one reference per kept finding, so the site budget bounds it and no page list is copied.
+   */
+  sources: Set<string | readonly string[]>;
+  /**
    * One entry per distinct place: the page for html and inline-script, the body's URL for external-script, source-map
    * and config-endpoint.
    */
@@ -6497,6 +6502,7 @@ function noteOrigin(
     entry = {
       pages: new Set(),
       pagesTruncated: false,
+      sources: new Set(),
       occurrences: new Map(),
       occurrencesTruncated: false,
     };
@@ -6511,6 +6517,7 @@ function noteOrigin(
   const external = loadedBy !== undefined;
   if (external) for (const page of loadedBy ?? []) addPage(page);
   else addPage(source);
+  entry.sources.add(loadedBy ?? source);
   const key = `${finding.location}\u0000${source}`;
   if (entry.occurrences.has(key)) return;
   if (entry.occurrences.size >= ORIGIN_OCCURRENCES_CAP) {
@@ -6939,21 +6946,56 @@ export const leakedSecretsRule: Rule = {
       },
     });
 
+    // The true number of distinct pages of a check, when its items leave some out: past ORIGIN_PAGES_CAP on a value, or
+    // with an item that is not listed (#2553). Every renderer reads it as the affected-page count.
+    const clippedPages = (
+      list: readonly LeakedSecret[],
+      shown: readonly LeakedSecret[]
+    ): { pagesTruncated?: number } => {
+      if (
+        list.length === shown.length &&
+        !list.some((s) => origins.get(s.value)?.pagesTruncated)
+      )
+        return {};
+      const listedPages = new Set<string>();
+      for (const s of shown)
+        for (const page of origins.get(s.value)?.pages ?? [])
+          listedPages.add(page);
+      // Values in one script share its page list: each list is read once.
+      const sources = new Set<string | readonly string[]>();
+      for (const s of list)
+        for (const source of origins.get(s.value)?.sources ?? [])
+          sources.add(source);
+      const pages = new Set<string>();
+      for (const source of sources) {
+        if (typeof source === "string") pages.add(source);
+        else for (const page of source) pages.add(page);
+      }
+      return pages.size > listedPages.size
+        ? { pagesTruncated: pages.size }
+        : {};
+    };
+
     // The report keeps `maxItemsPerCheck` items of a check and rolls the rest into `details.additional`: the rule does the
     // same, so a check never carries more than the report would (a 10 MB page of key shapes was a 107 MB result).
     const listed = (
       list: LeakedSecret[]
-    ): { items: CheckItem[]; extra: { additional?: number } } => {
+    ): {
+      items: CheckItem[];
+      extra: { additional?: number; pagesTruncated?: number };
+    } => {
       const shown =
         list.length > PAGE_FINDINGS_CAP
           ? list.slice(0, PAGE_FINDINGS_CAP)
           : list;
       return {
         items: shown.map(item),
-        extra:
-          list.length > shown.length
+        extra: {
+          ...(list.length > shown.length
             ? { additional: list.length - shown.length }
-            : {},
+            : {}),
+          ...clippedPages(list, shown),
+        },
       };
     };
 
@@ -6974,7 +7016,7 @@ export const leakedSecretsRule: Rule = {
         name: "leaked-secrets-high",
         status: "fail",
         message: `${highConfidence.length} high-confidence leaked secret(s) detected`,
-        ...(extra.additional !== undefined ? { details: extra } : {}),
+        ...(Object.keys(extra).length > 0 ? { details: extra } : {}),
         items,
       });
     }
@@ -6985,7 +7027,7 @@ export const leakedSecretsRule: Rule = {
         name: "leaked-secrets-medium",
         status: "warn",
         message: `${mediumConfidence.length} potential secret(s) detected (verify manually)`,
-        ...(extra.additional !== undefined ? { details: extra } : {}),
+        ...(Object.keys(extra).length > 0 ? { details: extra } : {}),
         items,
       });
     }
@@ -6996,7 +7038,7 @@ export const leakedSecretsRule: Rule = {
         name: "leaked-secrets-public",
         status: "info",
         message: `${publicKeys.length} public client-side key(s) found (public by design, verify usage restrictions are configured)`,
-        ...(extra.additional !== undefined ? { details: extra } : {}),
+        ...(Object.keys(extra).length > 0 ? { details: extra } : {}),
         items,
       });
     }
@@ -7007,7 +7049,7 @@ export const leakedSecretsRule: Rule = {
         name: "leaked-secrets-info",
         status: "info",
         message: `${informational.length} expired, session-scoped or signature-bound token(s) found (informational, not counted as a leak)`,
-        ...(extra.additional !== undefined ? { details: extra } : {}),
+        ...(Object.keys(extra).length > 0 ? { details: extra } : {}),
         items,
       });
     }
@@ -7034,10 +7076,12 @@ export const leakedSecretsRule: Rule = {
     }
 
     if (partialValues.length > 0) {
+      const extra = clippedPages(partialValues, partialValues);
       checks.push({
         name: "leaked-secrets-partial",
         status: "info",
         message: `${partialValues.length} value(s) under a password or secret key end in an ellipsis (the visible start of a secret, or a placeholder: check the full value)`,
+        ...(Object.keys(extra).length > 0 ? { details: extra } : {}),
         items: partialValues.map(item),
       });
     }

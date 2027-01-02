@@ -1,0 +1,1 @@
+- `affectedPagesCount` and `affectedPagesHasMore` now report the real number of pages for `links/anchor-target-conflict` and `security/leaked-secrets` when a finding lists only some of them. Both rules shortened the page list without saying so, so a value on 70 pages read as 50 pages with a complete list (#2553)

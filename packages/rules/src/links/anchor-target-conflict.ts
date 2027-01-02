@@ -66,6 +66,7 @@ export const MIN_VARIANT_SOURCES = 2;
 export const FAIL_AT = 10;
 // Items listed on the finding; `details.total` carries the real count.
 const MAX_ITEMS = 100;
+// Source pages listed per item; `details.pagesTruncated` carries the real count (#2553).
 const MAX_EXAMPLES = 5;
 
 // English generic anchors, folded like `normalizeLinkLabel`. Other languages come from the shared
@@ -142,6 +143,7 @@ interface Conflict {
   kind: "anchor" | "target";
   id: string;
   label: string;
+  /** Every source page of the conflict; the item lists the first MAX_EXAMPLES. */
   sourcePages: string[];
   meta: Record<string, unknown>;
 }
@@ -284,10 +286,6 @@ export function evaluateAnchorConflicts(
     const [norm, normSources] = ranked[0]!;
     if (normSources.size / use.sources.size < NORM_SHARE) continue;
     const deviants = ranked.slice(1);
-    const examples = [...new Set(deviants.flatMap(([, s]) => [...s]))].slice(
-      0,
-      MAX_EXAMPLES
-    );
     conflicts.push({
       kind: "anchor",
       // Ids stay `anchor: <text>` without a locale; a locale bucket adds its language so the same
@@ -298,7 +296,7 @@ export function evaluateAnchorConflicts(
       label: `"${use.text}"${use.language ? ` (${use.language})` : ""} points at ${use.targets.size} URLs: ${clipPath(norm)} (${normSources.size} of ${use.sources.size} pages) but also ${deviants
         .map(([t, s]) => `${clipPath(t)} (${s.size})`)
         .join(", ")}`,
-      sourcePages: examples,
+      sourcePages: [...new Set(deviants.flatMap(([, s]) => [...s]))],
       meta: { anchor: use.text, norm, deviants: deviants.map(([t]) => t) },
     });
   }
@@ -322,10 +320,6 @@ export function evaluateAnchorConflicts(
         )[0]!;
       return best;
     });
-    const examples = [...new Set(reps.flatMap((r) => [...r.sources]))].slice(
-      0,
-      MAX_EXAMPLES
-    );
     conflicts.push({
       kind: "target",
       id: `target: ${target}`,
@@ -333,7 +327,7 @@ export function evaluateAnchorConflicts(
         .slice(0, 6)
         .map((r) => `"${r.text}"`)
         .join(", ")}`,
-      sourcePages: examples,
+      sourcePages: [...new Set(reps.flatMap((r) => [...r.sources]))],
       meta: { target, anchors: reps.map((r) => r.text) },
     });
   }
@@ -356,17 +350,24 @@ export function evaluateAnchorConflicts(
     };
   }
 
+  const items = conflicts.slice(0, MAX_ITEMS).map((c) => ({
+    id: c.id,
+    label: c.label,
+    sourcePages: c.sourcePages.slice(0, MAX_EXAMPLES),
+    meta: c.meta,
+  }));
+  const affected = new Set(conflicts.flatMap((c) => c.sourcePages)).size;
+  const listed = new Set(items.flatMap((i) => i.sourcePages)).size;
+
   return {
     name: CHECK_NAME,
     status: conflicts.length >= FAIL_AT ? "fail" : "warn",
     message: `${details.anchorConflicts} anchor text(s) point at different pages and ${details.targetConflicts} page(s) are linked with unrelated anchor texts`,
-    items: conflicts.slice(0, MAX_ITEMS).map((c) => ({
-      id: c.id,
-      label: c.label,
-      sourcePages: c.sourcePages,
-      meta: c.meta,
-    })),
-    details,
+    items,
+    details: {
+      ...details,
+      ...(affected > listed ? { pagesTruncated: affected } : {}),
+    },
     value: conflicts
       .slice(0, 5)
       .map((c) => c.label)
